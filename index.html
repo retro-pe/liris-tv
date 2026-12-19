@@ -6,25 +6,47 @@
 <meta name="referrer" content="strict-origin-when-cross-origin">
 <style>
   html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #000; overflow: hidden; }
-  iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
+  #player { position: absolute; inset: 0; width: 100%; height: 100%; }
   #msg { color: #b9a0ff; font: 700 48px sans-serif; position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center; }
 </style>
 </head>
 <body>
 <div id="msg">TV L'Iris</div>
+<div id="player"></div>
 <script>
-  // Lecteur pour la TV L'Iris (s&box) : ?v=IDYOUTUBE&t=SECONDES
+  // Lecteur de la TV L'Iris (s&box) : ?v=IDYOUTUBE&t=SECONDES
+  // Chaque joueur clique (C + clic) sur la vidéo pour la lancer chez lui : il la rejoint au bon moment.
   var p = new URLSearchParams(location.search);
   var v = (p.get("v") || "").replace(/[^A-Za-z0-9_-]/g, "");
   var t = parseInt(p.get("t") || "0", 10) || 0;
-  if (v.length === 11) {
-    var f = document.createElement("iframe");
-    f.src = "https://www.youtube.com/embed/" + v + "?autoplay=1&start=" + t +
-            "&rel=0&controls=0&modestbranding=1&playsinline=1&origin=" + encodeURIComponent(location.origin);
-    f.allow = "autoplay; encrypted-media; picture-in-picture";
-    f.referrerPolicy = "strict-origin-when-cross-origin";
-    document.body.appendChild(f);
+  var chargeA = Date.now();
+  var dejaCale = false;
+  var player;
+
+  function onYouTubeIframeAPIReady() {
+    if (v.length !== 11) return;
     document.getElementById("msg").remove();
+    player = new YT.Player("player", {
+      width: "100%", height: "100%", videoId: v,
+      playerVars: { autoplay: 1, start: t, rel: 0, controls: 1, modestbranding: 1, playsinline: 1,
+                    origin: location.origin },
+      events: {
+        onStateChange: function (e) {
+          // Au premier lancement, se caler sur le moment actuel de la vidéo pour tout le monde
+          if (e.data === YT.PlayerState.PLAYING && !dejaCale) {
+            dejaCale = true;
+            var maintenant = t + Math.floor((Date.now() - chargeA) / 1000);
+            if (Math.abs(player.getCurrentTime() - maintenant) > 3) player.seekTo(maintenant, true);
+          }
+        }
+      }
+    });
+  }
+
+  if (v.length === 11) {
+    var s = document.createElement("script");
+    s.src = "https://www.youtube.com/iframe_api";
+    document.head.appendChild(s);
   }
 </script>
 </body>
