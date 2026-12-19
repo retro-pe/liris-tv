@@ -45,6 +45,20 @@
     });
   }
 
+  // Volume réglé par le jeu (son de proximité) : #vol=0..100 dans l'adresse, sans recharger la page
+  function volumeDemande() {
+    var m = /vol=(\d+)/.exec(location.hash || "");
+    return m ? Math.max(0, Math.min(100, parseInt(m[1], 10))) : null;
+  }
+  function appliquerVolume() {
+    var vol = volumeDemande();
+    if (vol === null || !player || !player.setVolume) return;
+    player.setVolume(vol);
+    if (vol === 0) player.mute(); else if (!muet) player.unMute();
+  }
+  window.addEventListener("hashchange", appliquerVolume);
+  setInterval(appliquerVolume, 1000);
+
   if (v.length === 11) {
     var s = document.createElement("script");
     s.src = "https://www.youtube.com/iframe_api";
