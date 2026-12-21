@@ -36,6 +36,16 @@
   var tempsFigeDepuis = Date.now();
   var relances = 0;
   var derniereRelance = 0;
+  var derniereBonne = t;    // dernier moment de la vidéo vu en train de tourner normalement
+  var cible = -1;           // après un rechargement : moment où il faut revenir
+  var douceFaite = false;   // 1er essai déjà fait (simple "reprendre ici", sans recharger)
+
+  function positionVoulue() {
+    var pos = 0;
+    try { pos = player.getCurrentTime() || 0; } catch (e) {}
+    // Pendant un blocage, YouTube garde souvent le moment où on a avancé : on prend le plus loin des deux
+    return Math.max(pos, derniereBonne);
+  }
 
   function relancer(raison) {
     if (!player || !player.loadVideoById) return;
@@ -43,12 +53,20 @@
     if (relances >= 5) return;                           // on abandonne après 5 essais
     relances++;
     derniereRelance = Date.now();
-    var pos = 0;
-    try { pos = player.getCurrentTime() || 0; } catch (e) {}
-    if (pos < 1) pos = t + Math.floor((Date.now() - chargeA) / 1000);
-    player.loadVideoById({ videoId: v, startSeconds: Math.max(0, Math.floor(pos)) });
+    var pos = Math.floor(positionVoulue());
     etatDepuis = Date.now();
     tempsFigeDepuis = Date.now();
+    if (!douceFaite) {
+      // 1er essai : reprendre au même endroit sans recharger (pas de nouvelle pub)
+      douceFaite = true;
+      player.seekTo(pos, true);
+      player.playVideo();
+      return;
+    }
+    // Sinon on recharge la vidéo ; YouTube peut remettre une pub puis repartir du début :
+    // on retient l'endroit et on y revient dès que la vraie vidéo tourne
+    cible = pos;
+    player.loadVideoById({ videoId: v, startSeconds: pos });
   }
 
   function onYouTubeIframeAPIReady() {
@@ -63,7 +81,7 @@
         onStateChange: function (e) {
           etat = e.data;
           etatDepuis = Date.now();
-          if (e.data === YT.PlayerState.PLAYING) relances = 0;
+          if (e.data === YT.PlayerState.PLAYING) { relances = 0; }
           // Au premier lancement, se caler sur le moment actuel de la vidéo pour tout le monde
           if (e.data === YT.PlayerState.PLAYING && !dejaCale) {
             dejaCale = true;
@@ -89,7 +107,15 @@
     if (etat === 1) {
       var tps = 0;
       try { tps = player.getCurrentTime(); } catch (e) {}
-      if (Math.abs(tps - dernierTemps) > 0.2) { dernierTemps = tps; tempsFigeDepuis = maintenant; }
+      if (Math.abs(tps - dernierTemps) > 0.2) {
+        var avance = tps > dernierTemps && tps - dernierTemps < 5;   // la vidéo tourne normalement
+        dernierTemps = tps; tempsFigeDepuis = maintenant;
+        if (avance) {
+          if (cible >= 0 && tps < cible - 5) { player.seekTo(cible, true); cible = -1; }   // repartie du début : on revient
+          else if (cible >= 0) cible = -1;
+          else { derniereBonne = tps; douceFaite = false; }
+        }
+      }
       else if (maintenant - tempsFigeDepuis > 40000) relancer("image figée");
     } else {
       tempsFigeDepuis = maintenant;
