@@ -14,10 +14,12 @@
 <div id="msg">TV L'Iris</div>
 <div id="player"></div>
 <script>
-  // Lecteur de la TV L'Iris (s&box) : ?v=IDYOUTUBE&t=SECONDES
+  // Lecteur de la TV L'Iris (s&box) : ?v=IDYOUTUBE&t=SECONDES  ou  ?u=LIEN_DU_FICHIER_VIDEO&t=SECONDES
   // Chaque joueur clique (C + clic) sur la vidéo pour la lancer chez lui : il la rejoint au bon moment.
   var p = new URLSearchParams(location.search);
   var v = (p.get("v") || "").replace(/[^A-Za-z0-9_-]/g, "");
+  var u = p.get("u") || "";                   // film / vidéo hébergé ailleurs (Dropbox, Drive, lien direct)
+  if (u.indexOf("https://") !== 0) u = "";
   var t = parseInt(p.get("t") || "0", 10) || 0;
   var muet = p.get("m") === "1";            // écran dans le monde : image sans son
   var controles = p.get("c") === "0" ? 0 : 1;
@@ -25,24 +27,102 @@
   var dejaCale = false;
   var player;
 
+  // Surveillance : le navigateur de s&box reste parfois bloqué sur un écran noir
+  // (surtout quand on avance la vidéo juste après une pub). Dans ce cas on relance
+  // la vidéo à l'endroit où elle en était.
+  var etat = -1;            // dernier état YouTube
+  var etatDepuis = Date.now();
+  var dernierTemps = -1;
+  var tempsFigeDepuis = Date.now();
+  var relances = 0;
+  var derniereRelance = 0;
+
+  function relancer(raison) {
+    if (!player || !player.loadVideoById) return;
+    if (Date.now() - derniereRelance < 15000) return;   // pas plus d'une relance toutes les 15 s
+    if (relances >= 5) return;                           // on abandonne après 5 essais
+    relances++;
+    derniereRelance = Date.now();
+    var pos = 0;
+    try { pos = player.getCurrentTime() || 0; } catch (e) {}
+    if (pos < 1) pos = t + Math.floor((Date.now() - chargeA) / 1000);
+    player.loadVideoById({ videoId: v, startSeconds: Math.max(0, Math.floor(pos)) });
+    etatDepuis = Date.now();
+    tempsFigeDepuis = Date.now();
+  }
+
   function onYouTubeIframeAPIReady() {
     if (v.length !== 11) return;
     document.getElementById("msg").remove();
     player = new YT.Player("player", {
+      host: "https://www.youtube-nocookie.com",   // mode confidentialité renforcée : pubs non personnalisées
       width: "100%", height: "100%", videoId: v,
       playerVars: { autoplay: 1, mute: muet ? 1 : 0, start: t, rel: 0, controls: controles, modestbranding: 1, playsinline: 1,
                     origin: location.origin },
       events: {
         onStateChange: function (e) {
+          etat = e.data;
+          etatDepuis = Date.now();
+          if (e.data === YT.PlayerState.PLAYING) relances = 0;
           // Au premier lancement, se caler sur le moment actuel de la vidéo pour tout le monde
           if (e.data === YT.PlayerState.PLAYING && !dejaCale) {
             dejaCale = true;
             var maintenant = t + Math.floor((Date.now() - chargeA) / 1000);
             if (Math.abs(player.getCurrentTime() - maintenant) > 3) player.seekTo(maintenant, true);
           }
-        }
+        },
+        onError: function () { setTimeout(function () { relancer("erreur"); }, 2000); }
       }
     });
+  }
+
+  setInterval(function () {
+    if (!player || !player.getPlayerState) return;
+    var maintenant = Date.now();
+    // Bloqué en chargement depuis plus de 12 s
+    if (etat === 3 && maintenant - etatDepuis > 12000) relancer("chargement bloqué");
+    // Après une pub au milieu de la vidéo, le lecteur reste parfois "pas démarré" (-1) ou "prêt" (5)
+    // avec un écran noir : si la vidéo avait déjà tourné, on la relance
+    if ((etat === -1 || etat === 5) && dejaCale && maintenant - etatDepuis > 10000) relancer("bloqué après une pub");
+    // "En lecture" mais l'image n'avance plus depuis 40 s
+    // (40 s et pas moins : pendant une pub, le temps de la vidéo ne bouge pas non plus)
+    if (etat === 1) {
+      var tps = 0;
+      try { tps = player.getCurrentTime(); } catch (e) {}
+      if (Math.abs(tps - dernierTemps) > 0.2) { dernierTemps = tps; tempsFigeDepuis = maintenant; }
+      else if (maintenant - tempsFigeDepuis > 40000) relancer("image figée");
+    } else {
+      tempsFigeDepuis = maintenant;
+    }
+  }, 2000);
+
+  // ---------- Fichier vidéo (film Dropbox, vidéo téléchargée...) ----------
+  var fichier = null;
+  if (u && v.length !== 11) {
+    document.getElementById("msg").textContent = "Chargement du film…";
+    fichier = document.createElement("video");
+    fichier.id = "fichier";
+    fichier.style.cssText = "position:absolute;inset:0;width:100%;height:100%;background:#000;";
+    fichier.autoplay = true;
+    fichier.playsInline = true;
+    fichier.controls = controles === 1;
+    fichier.preload = "auto";
+    fichier.muted = muet;
+    fichier.src = u;
+    document.body.appendChild(fichier);
+    fichier.addEventListener("loadedmetadata", function () {
+      // Se caler sur le moment actuel de la diffusion
+      var maintenant = t + Math.floor((Date.now() - chargeA) / 1000);
+      if (maintenant > 0 && fichier.duration && maintenant < fichier.duration) fichier.currentTime = maintenant;
+      appliquerVolume();
+      var m = document.getElementById("msg"); if (m) m.remove();
+    });
+    fichier.addEventListener("error", function () {
+      fichier.remove();
+      document.getElementById("msg").innerHTML = "Ce fichier ne peut pas être lu.<br><span style='font-size:28px'>Vérifie que le lien est bien partagé publiquement.<br>Format conseillé : .webm (ou .mp4 en H.264).</span>";
+    });
+    // Lecture bloquée par le navigateur : un clic la lance
+    document.addEventListener("click", function () { if (fichier && fichier.paused) fichier.play(); });
   }
 
   // Volume réglé par le jeu (son de proximité) : #vol=0..100 dans l'adresse, sans recharger la page
@@ -52,6 +132,12 @@
   }
   function appliquerVolume() {
     var vol = volumeDemande();
+    if (fichier) {
+      if (vol === null) return;
+      fichier.volume = vol / 100;
+      fichier.muted = muet || vol === 0;
+      return;
+    }
     if (vol === null || !player || !player.setVolume) return;
     player.setVolume(vol);
     if (vol === 0) player.mute(); else if (!muet) player.unMute();
